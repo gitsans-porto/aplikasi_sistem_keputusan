@@ -200,6 +200,55 @@ def tambah_alternatif(nama: str, model: str, nilai_per_kriteria: dict[str, float
         conn.commit()
 
 
+def ambil_detail_alternatif(alternatif_id: int) -> tuple[str, str, dict[str, float]]:
+    with get_connection() as conn:
+        alt = conn.execute(
+            "SELECT nama, model FROM alternatif WHERE id = ?",
+            (int(alternatif_id),),
+        ).fetchone()
+        if alt is None:
+            raise ValueError("Alternatif laptop tidak ditemukan.")
+        rows = conn.execute(
+            """
+            SELECT k.nama AS kriteria, n.nilai
+            FROM nilai_alternatif n
+            JOIN kriteria k ON k.id = n.kriteria_id
+            WHERE n.alternatif_id = ?
+            """,
+            (int(alternatif_id),),
+        ).fetchall()
+    nilai_map = {r["kriteria"]: float(r["nilai"]) for r in rows}
+    return str(alt["nama"]), str(alt["model"]), nilai_map
+
+
+def perbarui_alternatif(
+    alternatif_id: int,
+    nama: str,
+    model: str,
+    nilai_per_kriteria: dict[str, float],
+) -> None:
+    nama_bersih = nama.strip()
+    if not nama_bersih:
+        raise ValueError("Nama laptop tidak boleh kosong.")
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE alternatif SET nama = ?, model = ? WHERE id = ?",
+            (nama_bersih, model.strip(), int(alternatif_id)),
+        )
+        krit_rows = conn.execute("SELECT id, nama FROM kriteria").fetchall()
+        for kr in krit_rows:
+            nilai = float(nilai_per_kriteria.get(kr["nama"], 0.0))
+            conn.execute(
+                """
+                INSERT INTO nilai_alternatif (alternatif_id, kriteria_id, nilai)
+                VALUES (?, ?, ?)
+                ON CONFLICT(alternatif_id, kriteria_id) DO UPDATE SET nilai = excluded.nilai
+                """,
+                (int(alternatif_id), kr["id"], nilai),
+            )
+        conn.commit()
+
+
 def hapus_alternatif(alternatif_id: int) -> None:
     with get_connection() as conn:
         conn.execute("DELETE FROM alternatif WHERE id = ?", (int(alternatif_id),))

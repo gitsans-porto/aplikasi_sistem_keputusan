@@ -21,7 +21,8 @@ semua_laptop = df_alternatif["label"].tolist()
 pilihan_laptop = st.multiselect(
     "Pilih Alternatif Laptop (minimal 4 laptop):",
     options=semua_laptop,
-    default=semua_laptop,
+    default=[],
+    placeholder="Pilih minimal 4 alternatif laptop...",
 )
 
 if len(pilihan_laptop) < 4:
