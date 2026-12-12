@@ -40,21 +40,45 @@ else:
     peta_bobot_db = dict(zip(df_kriteria["nama"], df_kriteria["bobot"]))
     peta_tipe_db = dict(zip(df_kriteria["nama"], df_kriteria["tipe"]))
 
+    def _sinkron_dari_slider(nama_krit: str) -> None:
+        st.session_state[f"num_{nama_krit}"] = st.session_state[f"bobot_{nama_krit}"]
+
+    def _sinkron_dari_input(nama_krit: str) -> None:
+        st.session_state[f"bobot_{nama_krit}"] = st.session_state[f"num_{nama_krit}"]
+
     bobot, tipe = {}, {}
     for k in data.columns:
-        c1, c2 = st.columns([2, 1])
-        bobot_awal = float(peta_bobot_db.get(k, 15.0))
+        c1, c2, c3 = st.columns([2.2, 0.9, 1.1])
+        bobot_awal = min(100.0, max(1.0, float(peta_bobot_db.get(k, 15.0))))
         tipe_awal = peta_tipe_db.get(k, "benefit")
-        bobot[k] = c1.slider(
+
+        if f"bobot_{k}" not in st.session_state:
+            st.session_state[f"bobot_{k}"] = bobot_awal
+        if f"num_{k}" not in st.session_state:
+            st.session_state[f"num_{k}"] = float(st.session_state[f"bobot_{k}"])
+
+        c1.slider(
             f"Bobot {k} (%)",
             min_value=1.0,
             max_value=100.0,
-            value=bobot_awal,
             step=0.01,
             format="%.2f%%",
             key=f"bobot_{k}",
+            on_change=_sinkron_dari_slider,
+            args=(k,),
         )
-        tipe[k] = c2.selectbox(
+        c2.number_input(
+            f"Manual {k} (%)",
+            min_value=1.0,
+            max_value=100.0,
+            step=0.01,
+            format="%.2f",
+            key=f"num_{k}",
+            on_change=_sinkron_dari_input,
+            args=(k,),
+        )
+        bobot[k] = float(st.session_state[f"bobot_{k}"])
+        tipe[k] = c3.selectbox(
             f"Tipe {k}",
             ["benefit", "cost"],
             index=1 if tipe_awal == "cost" else 0,
