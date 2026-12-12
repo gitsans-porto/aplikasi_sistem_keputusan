@@ -33,10 +33,10 @@ if len(pilihan_laptop) < 4:
 else:
     # Kolom-kolom kriteria otomatis terisi dari database sesuai laptop yang dipilih
     data = ambil_matriks_terpilih(pilihan_laptop)
-    st.subheader("Matriks Keputusan (Otomatis Terisi dari Database)")
+    st.subheader("Pilihan Laptop & Spesifikasinya")
     data = st.data_editor(data, num_rows="dynamic")
 
-    st.subheader("Pengaturan Bobot Kriteria (%) & Tipe Atribut")
+    st.subheader("Tentukan Kepentingan dan Tipe Atribut")
     peta_bobot_db = dict(zip(df_kriteria["nama"], df_kriteria["bobot"]))
     peta_tipe_db = dict(zip(df_kriteria["nama"], df_kriteria["tipe"]))
 
