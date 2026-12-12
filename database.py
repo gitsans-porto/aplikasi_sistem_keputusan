@@ -111,22 +111,38 @@ def ambil_kriteria() -> pd.DataFrame:
 
 def ambil_alternatif() -> pd.DataFrame:
     with get_connection() as conn:
-        return pd.read_sql_query(
+        df = pd.read_sql_query(
             "SELECT id, nama, model FROM alternatif ORDER BY id ASC",
             conn,
         )
+    if not df.empty:
+        df["label"] = df.apply(
+            lambda r: f"{r['nama']} - {r['model']}" if str(r["model"]).strip() else str(r["nama"]),
+            axis=1,
+        )
+    else:
+        df["label"] = pd.Series(dtype=str)
+    return df
 
 
-def ambil_matriks_terpilih(daftar_nama_laptop: list[str]) -> pd.DataFrame:
+def ambil_matriks_terpilih(daftar_label_laptop: list[str]) -> pd.DataFrame:
     df_krit = ambil_kriteria()
-    if not daftar_nama_laptop or df_krit.empty:
+    df_alt = ambil_alternatif()
+    if not daftar_label_laptop or df_krit.empty or df_alt.empty:
+        return pd.DataFrame()
+
+    peta_nama_ke_label = dict(zip(df_alt["nama"], df_alt["label"]))
+    daftar_nama_db = [
+        nama for nama, lbl in peta_nama_ke_label.items() if lbl in set(daftar_label_laptop)
+    ]
+    if not daftar_nama_db:
         return pd.DataFrame()
 
     kolom_kriteria = df_krit["nama"].tolist()
-    matriks = pd.DataFrame(index=daftar_nama_laptop, columns=kolom_kriteria, dtype=float)
+    matriks = pd.DataFrame(index=daftar_label_laptop, columns=kolom_kriteria, dtype=float)
     matriks.index.name = "Laptop"
 
-    placeholders = ",".join("?" for _ in daftar_nama_laptop)
+    placeholders = ",".join("?" for _ in daftar_nama_db)
     query = f"""
         SELECT a.nama AS laptop, k.nama AS kriteria, n.nilai
         FROM nilai_alternatif n
@@ -135,10 +151,11 @@ def ambil_matriks_terpilih(daftar_nama_laptop: list[str]) -> pd.DataFrame:
         WHERE a.nama IN ({placeholders})
     """
     with get_connection() as conn:
-        rows = conn.execute(query, daftar_nama_laptop).fetchall()
+        rows = conn.execute(query, daftar_nama_db).fetchall()
 
     for r in rows:
-        matriks.loc[r["laptop"], r["kriteria"]] = float(r["nilai"])
+        label_laptop = peta_nama_ke_label.get(r["laptop"], r["laptop"])
+        matriks.loc[label_laptop, r["kriteria"]] = float(r["nilai"])
 
     return matriks
 
@@ -180,4 +197,16 @@ def tambah_alternatif(nama: str, model: str, nilai_per_kriteria: dict[str, float
                 "INSERT INTO nilai_alternatif (alternatif_id, kriteria_id, nilai) VALUES (?, ?, ?)",
                 (a_id, kr["id"], nilai),
             )
+        conn.commit()
+
+
+def hapus_alternatif(alternatif_id: int) -> None:
+    with get_connection() as conn:
+        conn.execute("DELETE FROM alternatif WHERE id = ?", (int(alternatif_id),))
+        conn.commit()
+
+
+def hapus_kriteria(kriteria_id: int) -> None:
+    with get_connection() as conn:
+        conn.execute("DELETE FROM kriteria WHERE id = ?", (int(kriteria_id),))
         conn.commit()
