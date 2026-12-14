@@ -4,6 +4,7 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from streamlit_echarts import st_echarts
 from topsis import topsis
 from database import (
     init_db,
@@ -227,90 +228,190 @@ def buat_excel_hasil(
     wb.save(out)
     return out.getvalue()
 
-st.set_page_config(page_title="SPK Pemilihan Laptop (TOPSIS)", layout="wide")
+
+def _opsi_bar_preferensi(hasil: pd.DataFrame) -> dict:
+    # Urutkan terbalik agar peringkat 1 berada di paling atas pada horizontal bar chart
+    df_urut = hasil.iloc[::-1]
+    nama_laptop = [str(idx) for idx in df_urut.index]
+    data_batang = []
+    for idx, row in df_urut.iterrows():
+        nilai_v = round(float(row["V"]), 4)
+        is_terbaik = int(row["Ranking"]) == 1
+        data_batang.append(
+            {
+                "value": nilai_v,
+                "itemStyle": {
+                    "color": "#2563EB" if is_terbaik else "#64748B",
+                    "borderRadius": [0, 6, 6, 0],
+                },
+            }
+        )
+
+    return {
+        "tooltip": {
+            "trigger": "axis",
+            "axisPointer": {"type": "shadow"},
+        },
+        "grid": {"left": "3%", "right": "10%", "top": "6%", "bottom": "6%", "containLabel": True},
+        "xAxis": {"type": "value", "min": 0, "max": 1, "splitNumber": 5},
+        "yAxis": {
+            "type": "category",
+            "data": nama_laptop,
+            "axisLabel": {"width": 190, "overflow": "truncate"},
+        },
+        "series": [
+            {
+                "name": "Nilai Preferensi (V)",
+                "type": "bar",
+                "barMaxWidth": 28,
+                "label": {"show": True, "position": "right", "formatter": "{c}"},
+                "data": data_batang,
+            }
+        ],
+    }
+
+
+def _opsi_radar_kriteria(langkah: dict, hasil: pd.DataFrame) -> dict:
+    matriks_r = langkah["R"]
+    kolom = list(matriks_r.columns)
+    indikator = [{"name": str(k), "max": round(float(matriks_r[k].max()) * 1.15, 4) or 1.0} for k in kolom]
+
+    seri_data = []
+    for nama_alt in hasil.index[:6]:
+        seri_data.append(
+            {
+                "name": str(nama_alt),
+                "value": [round(float(matriks_r.loc[nama_alt, k]), 4) for k in kolom],
+            }
+        )
+
+    return {
+        "tooltip": {"trigger": "item"},
+        "legend": {
+            "type": "scroll",
+            "bottom": 0,
+            "data": [str(n) for n in hasil.index[:6]],
+        },
+        "radar": {
+            "indicator": indikator,
+            "radius": "62%",
+            "center": ["50%", "46%"],
+        },
+        "series": [
+            {
+                "name": "Profil Normalisasi (R)",
+                "type": "radar",
+                "areaStyle": {"opacity": 0.12},
+                "data": seri_data,
+            }
+        ],
+    }
+
+
+st.set_page_config(
+    page_title="SPK Pemilihan Laptop (TOPSIS)",
+    page_icon=":material/laptop_mac:",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 init_db()
 
-st.title("SPK Pemilihan Laptop (TOPSIS)")
+st.title(":material/laptop_mac: SPK Pemilihan Laptop (TOPSIS)")
+st.markdown(
+    "Pilih minimal **4 alternatif laptop** dan atur bobot kriteria pada **sidebar di sebelah kiri**, "
+    "lalu klik **Hitung** untuk melihat peringkat rekomendasi."
+)
 
 df_kriteria = ambil_kriteria()
 df_alternatif = ambil_alternatif()
 semua_laptop = df_alternatif["label"].tolist()
 
-# 1. User memilih minimal 4 alternatif laptop dari database
-pilihan_laptop = st.multiselect(
-    "Pilih Alternatif Laptop (minimal 4 laptop):",
-    options=semua_laptop,
-    default=[],
-    placeholder="Pilih minimal 4 alternatif laptop...",
-)
+# Sidebar: Pemilihan Alternatif, Bobot (%) + Input Manual, Tipe Atribut, dan Tombol Hitung
+with st.sidebar:
+    st.title(":material/tune: Pengaturan SPK")
+    st.subheader(":material/checklist: 1. Pilih Alternatif Laptop")
+    pilihan_laptop = st.multiselect(
+        "Pilih Alternatif Laptop (minimal 4 laptop):",
+        options=semua_laptop,
+        default=[],
+        placeholder="Pilih minimal 4 alternatif laptop...",
+    )
 
+    data = ambil_matriks_terpilih(pilihan_laptop) if len(pilihan_laptop) >= 4 else pd.DataFrame()
+    bobot, tipe = {}, {}
+    klik_hitung = False
+
+    if len(pilihan_laptop) >= 4:
+        st.divider()
+        st.subheader(":material/sliders: 2. Kepentingan & Tipe")
+        peta_bobot_db = dict(zip(df_kriteria["nama"], df_kriteria["bobot"]))
+        peta_tipe_db = dict(zip(df_kriteria["nama"], df_kriteria["tipe"]))
+
+        def _sinkron_dari_slider(nama_krit: str) -> None:
+            st.session_state[f"num_{nama_krit}"] = st.session_state[f"bobot_{nama_krit}"]
+
+        def _sinkron_dari_input(nama_krit: str) -> None:
+            st.session_state[f"bobot_{nama_krit}"] = st.session_state[f"num_{nama_krit}"]
+
+        for k in data.columns:
+            bobot_awal = min(100.0, max(1.0, float(peta_bobot_db.get(k, 15.0))))
+            tipe_awal = peta_tipe_db.get(k, "benefit")
+
+            if f"bobot_{k}" not in st.session_state:
+                st.session_state[f"bobot_{k}"] = bobot_awal
+            if f"num_{k}" not in st.session_state:
+                st.session_state[f"num_{k}"] = float(st.session_state[f"bobot_{k}"])
+
+            st.markdown(f"**{k}**")
+            st.slider(
+                f"Bobot {k} (%)",
+                min_value=1.0,
+                max_value=100.0,
+                step=0.01,
+                format="%.2f%%",
+                key=f"bobot_{k}",
+                on_change=_sinkron_dari_slider,
+                args=(k,),
+                label_visibility="collapsed",
+            )
+            c_num, c_tipe = st.columns(2)
+            c_num.number_input(
+                f"Manual {k} (%)",
+                min_value=1.0,
+                max_value=100.0,
+                step=0.01,
+                format="%.2f",
+                key=f"num_{k}",
+                on_change=_sinkron_dari_input,
+                args=(k,),
+            )
+            bobot[k] = float(st.session_state[f"bobot_{k}"])
+            tipe[k] = c_tipe.selectbox(
+                f"Tipe {k}",
+                ["benefit", "cost"],
+                index=1 if tipe_awal == "cost" else 0,
+                key=f"tipe_{k}",
+            )
+
+        total_persen = sum(bobot.values())
+        st.caption(
+            f"Total bobot slider: {total_persen:.2f}% "
+            "(otomatis dinormalisasi menjadi 100% saat perhitungan TOPSIS)."
+        )
+        klik_hitung = st.button("Hitung", type="primary", icon=":material/calculate:", width="stretch")
+
+# Area Utama: Tabel Spesifikasi + Hasil Perankingan & Visualisasi ECharts
 if len(pilihan_laptop) < 4:
-    st.warning(
+    st.info(
         f"Saat ini baru {len(pilihan_laptop)} laptop dipilih. "
-        "Pilih minimal 4 alternatif laptop untuk melanjutkan perhitungan TOPSIS."
+        "Pilih minimal 4 alternatif laptop pada sidebar sebelah kiri untuk melanjutkan perhitungan TOPSIS."
     )
 else:
-    # Kolom-kolom kriteria otomatis terisi dari database sesuai laptop yang dipilih
-    data = ambil_matriks_terpilih(pilihan_laptop)
-    st.subheader("Pilihan Laptop & Spesifikasinya")
-    data = st.data_editor(data, num_rows="dynamic")
+    with st.container(border=True):
+        st.subheader(":material/table_view: Pilihan Laptop & Spesifikasinya")
+        data = st.data_editor(data, num_rows="dynamic", width="stretch")
 
-    st.subheader("Tentukan Kepentingan dan Tipe Atribut")
-    peta_bobot_db = dict(zip(df_kriteria["nama"], df_kriteria["bobot"]))
-    peta_tipe_db = dict(zip(df_kriteria["nama"], df_kriteria["tipe"]))
-
-    def _sinkron_dari_slider(nama_krit: str) -> None:
-        st.session_state[f"num_{nama_krit}"] = st.session_state[f"bobot_{nama_krit}"]
-
-    def _sinkron_dari_input(nama_krit: str) -> None:
-        st.session_state[f"bobot_{nama_krit}"] = st.session_state[f"num_{nama_krit}"]
-
-    bobot, tipe = {}, {}
-    for k in data.columns:
-        c1, c2, c3 = st.columns([2.2, 0.9, 1.1])
-        bobot_awal = min(100.0, max(1.0, float(peta_bobot_db.get(k, 15.0))))
-        tipe_awal = peta_tipe_db.get(k, "benefit")
-
-        if f"bobot_{k}" not in st.session_state:
-            st.session_state[f"bobot_{k}"] = bobot_awal
-        if f"num_{k}" not in st.session_state:
-            st.session_state[f"num_{k}"] = float(st.session_state[f"bobot_{k}"])
-
-        c1.slider(
-            f"Bobot {k} (%)",
-            min_value=1.0,
-            max_value=100.0,
-            step=0.01,
-            format="%.2f%%",
-            key=f"bobot_{k}",
-            on_change=_sinkron_dari_slider,
-            args=(k,),
-        )
-        c2.number_input(
-            f"Manual {k} (%)",
-            min_value=1.0,
-            max_value=100.0,
-            step=0.01,
-            format="%.2f",
-            key=f"num_{k}",
-            on_change=_sinkron_dari_input,
-            args=(k,),
-        )
-        bobot[k] = float(st.session_state[f"bobot_{k}"])
-        tipe[k] = c3.selectbox(
-            f"Tipe {k}",
-            ["benefit", "cost"],
-            index=1 if tipe_awal == "cost" else 0,
-            key=f"tipe_{k}",
-        )
-
-    total_persen = sum(bobot.values())
-    st.caption(
-        f"Total bobot slider: {total_persen:.2f}% "
-        "(otomatis dinormalisasi menjadi 100% saat perhitungan TOPSIS)."
-    )
-
-    if st.button("Hitung", type="primary"):
+    if klik_hitung:
         if data.isna().any().any():
             st.error("Terdapat sel kosong pada tabel matriks keputusan. Lengkapi semua nilai terlebih dahulu.")
         elif (data == 0).all(axis=0).any():
@@ -330,29 +431,73 @@ else:
         hasil = simpan["hasil"]
         langkah = simpan["langkah"]
 
-        st.subheader("Hasil perankingan")
-        st.dataframe(hasil)
-        st.bar_chart(hasil["V"])
-        st.success(f"Rekomendasi terbaik: {hasil.index[0]} (V = {hasil.iloc[0]['V']:.4f})")
+        terbaik_nama = str(hasil.index[0])
+        terbaik_v = float(hasil.iloc[0]["V"])
+        selisih_v = terbaik_v - float(hasil.iloc[1]["V"]) if len(hasil) > 1 else 0.0
 
-        excel_hasil = buat_excel_hasil(
-            simpan["data"],
-            simpan["bobot"],
-            simpan["tipe"],
-            hasil,
-            langkah,
-        )
-        st.download_button(
-            "Ekspor File Excel (.xlsx)",
-            data=excel_hasil,
-            file_name="hasil_topsis_laptop.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        st.subheader(":material/leaderboard: Hasil Perankingan & Rekomendasi")
+
+        m1, m2, m3 = st.columns([2.2, 1, 1])
+        m1.metric("Rekomendasi Terbaik (Peringkat 1)", terbaik_nama, border=True)
+        m2.metric("Nilai Preferensi (V)", f"{terbaik_v:.4f}", border=True)
+        m3.metric("Selisih dari Peringkat 2", f"+{selisih_v:.4f}", border=True)
+
+        kol_rek, kol_ekspor = st.columns([3, 1.4], vertical_alignment="center")
+        kol_rek.success(f"Rekomendasi terbaik: {terbaik_nama} (V = {terbaik_v:.4f})")
+        with kol_ekspor:
+            excel_hasil = buat_excel_hasil(
+                simpan["data"],
+                simpan["bobot"],
+                simpan["tipe"],
+                hasil,
+                langkah,
+            )
+            st.download_button(
+                "Ekspor File Excel (.xlsx)",
+                data=excel_hasil,
+                file_name="hasil_topsis_laptop.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                icon=":material/download:",
+                type="primary",
+                width="stretch",
+            )
+
+        tab_ranking, tab_radar, tab_tahap = st.tabs(
+            [
+                ":material/bar_chart: Peringkat & Grafik Nilai V",
+                ":material/radar: Radar Perbandingan Kriteria",
+                ":material/table_chart: Tahapan Perhitungan TOPSIS",
+            ]
         )
 
-        with st.expander("Lihat tahapan perhitungan"):
-            st.write("Matriks ternormalisasi (R)")
-            st.dataframe(langkah["R"])
-            st.write("Matriks terbobot (Y)")
-            st.dataframe(langkah["Y"])
-            st.write("Solusi ideal")
-            st.dataframe(pd.DataFrame({"A+": langkah["A+"], "A-": langkah["A-"]}).T)
+        with tab_ranking:
+            with st.container(border=True):
+                st.markdown("**Tabel Nilai Preferensi dan Peringkat**")
+                st.dataframe(hasil, width="stretch")
+            with st.container(border=True):
+                st.markdown("**Perbandingan Nilai Preferensi (V)**")
+                st_echarts(
+                    options=_opsi_bar_preferensi(hasil),
+                    height="320px",
+                    theme="streamlit",
+                    key="chart_bar_v",
+                )
+
+        with tab_radar:
+            with st.container(border=True):
+                st.markdown("**Perbandingan Profil Kriteria Ternormalisasi (R)**")
+                st_echarts(
+                    options=_opsi_radar_kriteria(langkah, hasil),
+                    height="420px",
+                    theme="streamlit",
+                    key="chart_radar_r",
+                )
+
+        with tab_tahap:
+            with st.container(border=True):
+                st.markdown("**Matriks Ternormalisasi (R)**")
+                st.dataframe(langkah["R"], width="stretch")
+                st.markdown("**Matriks Terbobot (Y)**")
+                st.dataframe(langkah["Y"], width="stretch")
+                st.markdown("**Solusi Ideal (A+ dan A-)**")
+                st.dataframe(pd.DataFrame({"A+": langkah["A+"], "A-": langkah["A-"]}).T, width="stretch")
